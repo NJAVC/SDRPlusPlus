@@ -51,8 +51,6 @@ class ATVDecoderModule : public ModuleManager::Instance {
 
         r2c.init(NULL);
 
-        file = std::ofstream("chromasub_diff.bin", std::ios::binary | std::ios::out);
-
         agc.start();
         demod.start();
         sync.start();
@@ -62,29 +60,53 @@ class ATVDecoderModule : public ModuleManager::Instance {
     }
 
     ~ATVDecoderModule() {
-        if (vfo) {
-            sigpath::vfoManager.deleteVFO(vfo);
-        }
         agc.stop();
         demod.stop();
         sync.stop();
         sink.stop();
+        if (vfo) {
+            sigpath::vfoManager.deleteVFO(vfo);
+        }
         gui::menu.removeEntry(name);
     }
 
     void postInit() {}
 
     void enable() {
+        // Set the enabled flag
         enabled = true;
+
+        // Get a new VFO if needed
+        if (!vfo) {
+            vfo = sigpath::vfoManager.createVFO(name, ImGui::WaterfallVFO::REF_CENTER, 0, 7000000.0f, SAMPLE_RATE, SAMPLE_RATE, SAMPLE_RATE, true);
+            agc.setInput(vfo->output);
+        }
+
+        // Start the DSP
+        agc.start();
+        demod.start();
+        sync.start();
+        sink.start();
     }
 
     void disable() {
+        // Clear the enabled flag
         enabled = false;
+
+        // Stop the DSP
+        agc.stop();
+        demod.stop();
+        sync.stop();
+        sink.stop();
+
+        // Remove the VFO is there is one
+        if (vfo) {
+            sigpath::vfoManager.deleteVFO(vfo);
+            vfo = NULL;
+        }
     }
 
     bool isEnabled() { return enabled; }
-
-    std::ofstream file;
 
   private:
     static void menuHandler(void *ctx) {
@@ -122,10 +144,6 @@ class ATVDecoderModule : public ModuleManager::Instance {
             style::endDisabled();
         }
 
-        if (ImGui::Button("Close Debug")) {
-            _this->file.close();
-        }
-
         ImGui::Text("Gain: %f", _this->gain);
         ImGui::Text("Offset: %f", _this->offset);
         ImGui::Text("Subcarrier: %f", _this->subcarrierFreq);
@@ -137,7 +155,14 @@ class ATVDecoderModule : public ModuleManager::Instance {
         ATVDecoderModule *_this = (ATVDecoderModule *)ctx;
 
         // Correct the offset
+#if VOLK_VERSION_MAJOR > 2 || (VOLK_VERSION_MAJOR == 2 && VOLK_VERSION_MINOR >= 3)
         volk_32f_s32f_add_32f(data, data, _this->offset, count);
+#else
+        const float ofs = _this->offset;
+        for (int i = 0; i < count; i++) {
+            data[i] += ofs;
+        }
+#endif
 
         // Correct the gain
         volk_32f_s32f_multiply_32f(data, data, _this->gain, count);
